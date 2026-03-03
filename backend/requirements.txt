@@ -1,0 +1,17 @@
+fastapi==0.110.0
+uvicorn[standard]==0.29.0
+pydantic==2.6.4
+python-multipart==0.0.9
+
+# AWS SDK
+boto3==1.34.69
+botocore==1.34.69
+
+# Utility
+python-dateutil==2.9.0
+httpx==0.27.0            # For async HTTP calls (e.g., AppSync mutations)
+
+# Optional: only needed if you integrate real Gmail scanning
+# google-auth==2.29.0
+# google-auth-oauthlib==1.2.0
+# google-api-python-client==2.124.0

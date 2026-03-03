@@ -1,0 +1,332 @@
+# DhanSetu — System Design (Prototype)
+> **Team RuntimeTerror** | AWS AI for Bharat Hackathon — Round 2
+
+---
+
+## Architecture Overview
+
+```mermaid
+graph TD
+    subgraph "📱 Client Layer"
+        FE["dhansetu.html\nReact-ready SPA\n(served by Amplify / S3)"]
+        NOTIF["🔔 Payment Notification\nSMS / UPI App\n(Android Notification Listener)"]
+    end
+
+    subgraph "🌐 API Layer"
+        APIGW["AWS API Gateway\n(REST + WebSocket)"]
+        FASTAPI["FastAPI Backend\n(Local / EC2 for prototype)"]
+    end
+
+    subgraph "⚡ Compute Layer"
+        LAMBDA_FRAUD["Lambda: fraud_handler\nReal-time fraud scoring"]
+        LAMBDA_VOICE["Lambda: voice_handler\nHindi NLP parsing"]
+        LAMBDA_NOTIF["Lambda: notif_parser\nExtract UPI data from notification"]
+        LAMBDA_SUB["Lambda: sub_scanner\nGmail scan / subscription detection"]
+    end
+
+    subgraph "🤖 AWS AI Layer"
+        BEDROCK["Amazon Bedrock\nClaude 3.5 Sonnet\n- Fraud analysis\n- Category classification\n- Insight generation"]
+        TRANSCRIBE["Amazon Transcribe\nHindi / Hinglish STT"]
+        COMPREHEND["Amazon Comprehend\nKeyword extraction\nfrom notifications/SMS"]
+        FORECAST["Amazon Forecast\nMonthly spend prediction"]
+    end
+
+    subgraph "🗄️ Data Layer"
+        DYNAMO["Amazon DynamoDB\n(Primary DB — low cost)\nOn-demand pricing"]
+        S3["Amazon S3\nReceipt images\nVoice recordings"]
+        CACHE["DynamoDB TTL\n(acts as cache for\nfraud alerts 24h)"]
+    end
+
+    subgraph "📤 Notification Layer"
+        SNS["Amazon SNS\nFamily push alerts"]
+        PINPOINT["Amazon Pinpoint\nSMS to elderly parents"]
+        APPSYNC["AWS AppSync\nReal-time family sync\n(WebSocket)"]
+    end
+
+    subgraph "🔐 Auth Layer"
+        COGNITO["Amazon Cognito\nUser + family auth\nPhone OTP"]
+    end
+
+    FE -->|REST calls| FASTAPI
+    NOTIF -->|Webhook / ADB| LAMBDA_NOTIF
+    FASTAPI --> LAMBDA_FRAUD
+    FASTAPI --> LAMBDA_VOICE
+    FASTAPI --> LAMBDA_SUB
+    LAMBDA_FRAUD --> BEDROCK
+    LAMBDA_VOICE --> TRANSCRIBE
+    LAMBDA_NOTIF --> COMPREHEND
+    LAMBDA_NOTIF --> BEDROCK
+    FASTAPI --> DYNAMO
+    FASTAPI --> S3
+    LAMBDA_FRAUD -->|if suspicious| SNS
+    SNS --> PINPOINT
+    APPSYNC --> FE
+    COGNITO --> FASTAPI
+    BEDROCK --> FORECAST
+```
+
+---
+
+## Service → API Endpoint Mapping
+
+### 1. 🛡️ Fraud Detection (Vitt-Rakshak)
+
+| Backend Route | Method | AWS Service | Description |
+|---|---|---|---|
+| `/api/fraud/check` | POST | **Bedrock** (Claude 3.5) | Real-time fraud score before sending payment |
+| `/api/fraud/analyze` | POST | **Bedrock** | Deep analysis on existing transaction |
+| `/api/fraud/alerts` | GET | **DynamoDB** ([fraud_alerts](file:///Volumes/Code%20Stuff/files/fraud.py#79-82) table) | Get active alerts for family |
+| `/api/fraud/stats` | GET | **DynamoDB** | Protection statistics |
+| `/api/fraud/block/{id}` | POST | **SNS + DynamoDB** | Emergency block + notify family |
+
+**Bedrock Prompt Used:**
+```
+Analyze this UPI transaction for fraud risk:
+Amount: ₹{amount}, Recipient: {recipient}, Time: {time}
+User's average transaction: ₹{avg}
+Scam keywords in description: {keywords}
+Return JSON: {risk_score: 0-100, risk_level: low/medium/high/critical, reasons: [], recommendation: ""}
+```
+
+---
+
+### 2. 🎙️ Voice Accountant
+
+| Backend Route | Method | AWS Service | Description |
+|---|---|---|---|
+| `/api/voice/parse` | POST | **Transcribe + Bedrock** | Parse Hindi/Hinglish speech → expense object |
+| `/api/voice/history` | GET | **DynamoDB** | Previous voice entries |
+| `/api/voice/upload-audio` | POST | **S3 pre-signed URL** | Upload audio blob for Transcribe |
+
+**Flow:** Audio → S3 → Transcribe job → text → Bedrock (`extract amount, category, merchant from: "pachaas rupay auto ke diye"`) → JSON
+
+---
+
+### 3. 💳 Transactions
+
+| Backend Route | Method | AWS Service | Description |
+|---|---|---|---|
+| `/api/transactions/` | GET | **DynamoDB** | List with filters (category, source, date) |
+| `/api/transactions/` | POST | **DynamoDB + Bedrock** | Add + auto-categorize via AI |
+| `/api/transactions/summary` | GET | **DynamoDB** | Category-wise spend totals |
+| `/api/transactions/{id}` | GET | **DynamoDB** | Single transaction detail |
+| `/api/transactions/from-notification` | POST | **Comprehend + DynamoDB** | ⭐ Parse notification text → transaction |
+
+---
+
+### 4. 📺 Subscription Hunter (Leak Hunter)
+
+| Backend Route | Method | AWS Service | Description |
+|---|---|---|---|
+| `/api/subscriptions/` | GET | **DynamoDB** | All tracked subscriptions |
+| `/api/subscriptions/analysis` | GET | **DynamoDB + Bedrock** | AI savings recommendation |
+| `/api/subscriptions/scan-email` | POST | **Bedrock + Gmail OAuth** | Scan email headers for subs |
+| `/api/subscriptions/{id}/cancel` | POST | **DynamoDB** | Mark cancelled + update savings |
+
+---
+
+### 5. 👨‍👩‍👧 Parivar-Sync (Family)
+
+| Backend Route | Method | AWS Service | Description |
+|---|---|---|---|
+| `/api/family/members` | GET | **DynamoDB** | Family member list |
+| `/api/family/activity-feed` | GET | **DynamoDB + AppSync** | Real-time family activity |
+| `/api/family/bill-notifications` | GET | **DynamoDB** | Bill payment alerts |
+| `/api/family/notify` | POST | **SNS / Pinpoint** | Push alert to family |
+| `/api/family/emergency-block` | POST | **SNS + DynamoDB** | Block transaction + call |
+| `/api/family/invite` | POST | **Cognito + Pinpoint** | Invite member via SMS OTP |
+
+---
+
+### 6. 📊 Budget & Predictions
+
+| Backend Route | Method | AWS Service | Description |
+|---|---|---|---|
+| `/api/budget/overview` | GET | **DynamoDB** | Current month spending vs budget |
+| `/api/budget/predictions` | GET | **Forecast / Bedrock** | Next month spend prediction per category |
+| `/api/budget/insights` | GET | **Bedrock** | AI smart insights (3-5 tips) |
+| `/api/budget/set` | POST | **DynamoDB** | Update budget limits per category |
+
+---
+
+### 7. 🤝 Udhaar Tracker
+
+| Backend Route | Method | AWS Service | Description |
+|---|---|---|---|
+| `/api/udhaar/` | GET | **DynamoDB** | All lent/borrowed entries |
+| `/api/udhaar/add` | POST | **DynamoDB** | Add new udhaar entry |
+| `/api/udhaar/{id}/settle` | POST | **DynamoDB** | Mark as settled |
+| `/api/udhaar/{id}/remind` | POST | **Pinpoint (WhatsApp/SMS)** | Send WhatsApp reminder |
+
+---
+
+### 8. 📋 Tax Insights
+
+| Backend Route | Method | AWS Service | Description |
+|---|---|---|---|
+| `/api/tax/insights` | GET | **DynamoDB + Bedrock** | Tax-saving opportunities from transactions |
+| `/api/tax/80c-tracker` | GET | **DynamoDB** | 80C investment progress |
+| `/api/tax/generate-report` | GET | **S3 + Bedrock** | Generate tax summary PDF |
+
+---
+
+## ⭐ Notification-Based MVP — Core Innovation
+
+> This is the killer feature that differentiates DhanSetu from all existing apps.
+
+### How It Works (Android)
+
+```mermaid
+sequenceDiagram
+    participant UPI as GPay/PhonePe
+    participant APP as DhanSetu App
+    participant API as FastAPI Backend
+    participant AI as Amazon Comprehend + Bedrock
+    participant DB as DynamoDB
+    participant UI as Popup Dialog
+
+    UPI->>APP: Payment notification fires\n"₹500 paid to Swiggy via GPay"
+    APP->>API: POST /api/transactions/from-notification\n{notification_text: "..."}
+    API->>AI: Comprehend: extract entities\n(amount, merchant, UPI ID)
+    AI->>API: {amount: 500, merchant: "Swiggy", upi: "swiggy@okaxis"}
+    API->>AI: Bedrock: classify category\n("Swiggy" → Food)
+    AI->>API: {category: "Food", confidence: 0.97}
+    API->>APP: ParsedTransaction object
+    APP->>UI: Show bottom-sheet dialog\n"₹500 to Swiggy — Food? ✓"
+    UI->>APP: User confirms / changes category + adds note
+    APP->>API: POST /api/transactions/\n{...confirmed_data}
+    API->>DB: Store in DynamoDB
+```
+
+### For Prototype Round — What's Feasible?
+
+| Feature | Web Prototype | Android App |
+|---|---|---|
+| Notification parsing | ✅ Simulate with text input | ✅ `NotificationListenerService` |
+| SMS parsing | ✅ Paste SMS text manually | ✅ `SmsObserver` ContentProvider |
+| Dialog popup | ✅ Modal in browser | ✅ Native BottomSheetDialog |
+| Fraud alert | ✅ Fully working | ✅ Push via FCM |
+| Family notification | ✅ API call to SNS mock | ✅ SNS → FCM |
+
+**Prototype strategy:** In the browser demo, add a "Simulate Payment Notification" button that opens a pre-filled dialog showing the extraction result. This makes the concept land perfectly for judges.
+
+---
+
+## 🗄️ DynamoDB Schema (Low-Cost Design)
+
+> Strategy: **Single-Table Design** — one DynamoDB table, multiple entity types.
+> Pricing: On-demand mode. Free tier: **25 GB storage + 25 RCU/WCU/month forever free.**
+
+### Main Table: `dhansetu-{userId}`
+
+We use a **single table** with composite keys. Pattern: `PK = USER#{userId}`, `SK = TYPE#{timestamp}#{id}`
+
+```
+Table Name: DhanSetu
+Billing Mode: PAY_PER_REQUEST (on-demand) — cheapest for prototype
+```
+
+| PK | SK | Attributes | Entity |
+|---|---|---|---|
+| `USER#u001` | `TXN#2026-03-01#t001` | amount, recipient, category, source, is_suspicious, risk_level | Transaction |
+| `USER#u001` | `FRAUD_ALERT#2026-03-01#a001` | risk_score, reasons, recommendation, family_notified, ttl | Fraud Alert |
+| `USER#u001` | `SUBSCRIPTION#s001` | name, amount, renewal_date, days_unused, recommendation | Subscription |
+| `USER#u001` | `UDHAAR#ud001` | person_name, amount, direction, is_settled, whatsapp_sent | Udhaar Entry |
+| `USER#u001` | `BUDGET#2026-03` | category_limits{}, monthly_total | Budget Config |
+| `USER#u001` | `TAX#2026#80C` | amount_invested, max_limit, potential_saving | Tax Tracker |
+| `FAMILY#f001` | `MEMBER#m001` | name, phone, relation, is_elderly, cognito_id | Family Member |
+| `FAMILY#f001` | `ACTIVITY#2026-03-01#act001` | actor, action, amount, ttl (7 days) | Activity Feed |
+
+### Global Secondary Index (GSI)
+
+```
+GSI-1: category-index
+  PK: category (Food, Transport...)
+  SK: timestamp
+  → Used for: category-wise spend queries
+
+GSI-2: family-index  
+  PK: FAMILY#{familyId}
+  SK: TXN#{userId}#{timestamp}
+  → Used for: Parivar-Sync family view
+```
+
+### Cost Estimate (Prototype → Production)
+
+| Stage | Monthly Cost |
+|---|---|
+| Prototype (< 100 users) | **$0** (Free Tier covers it) |
+| 1,000 active users | ~**$2-5/month** |
+| 10,000 users | ~**$15-25/month** |
+| 100,000 users | ~**$80-150/month** |
+
+> **Why DynamoDB over RDS?** No server cost, no idle charges, scales to zero, millisecond reads, and the Free Tier never expires (25GB + 25 WCU/RCU).
+
+### DynamoDB Item Example — Transaction
+
+```json
+{
+  "PK": "USER#daksh001",
+  "SK": "TXN#2026-03-01T23:15:00#txn_abc123",
+  "amount": 50000,
+  "recipient": "+91-9876543210",
+  "category": "Unknown",
+  "source": "GPay",
+  "description": "Transfer",
+  "is_suspicious": true,
+  "risk_level": "critical",
+  "risk_score": 95,
+  "fraud_reasons": ["Large amount (25x avg)", "Unknown recipient", "Unusual time"],
+  "family_notified": true,
+  "created_at": "2026-03-01T23:15:00Z",
+  "ttl": 1751328000
+}
+```
+
+### DynamoDB Item Example — Fraud Alert (auto-expires in 24h)
+
+```json
+{
+  "PK": "USER#daksh001",
+  "SK": "FRAUD_ALERT#2026-03-01#alert_001",
+  "transaction_sk": "TXN#2026-03-01T23:15:00#txn_abc123",
+  "risk_score": 95,
+  "risk_level": "critical",
+  "reasons": ["Large amount", "Unknown recipient", "Scam keyword: arrest"],
+  "recommendation": "BLOCK immediately and call family",
+  "family_notified": true,
+  "status": "active",
+  "ttl": 1751414400
+}
+```
+
+---
+
+## Environment Variables (AWS Credentials Placeholder)
+
+```python
+# config.py — fill in before demo
+AWS_ACCESS_KEY_ID     = "YOUR_ACCESS_KEY"
+AWS_SECRET_ACCESS_KEY = "YOUR_SECRET_KEY"
+AWS_REGION            = "ap-south-1"   # Mumbai — lowest latency for India
+
+# Bedrock
+BEDROCK_MODEL_ID      = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+
+# DynamoDB
+DYNAMODB_TABLE_NAME   = "DhanSetu"
+
+# SNS
+FAMILY_ALERT_TOPIC_ARN = "arn:aws:sns:ap-south-1:xxxx:dhansetu-family-alerts"
+
+# Cognito
+COGNITO_USER_POOL_ID   = "ap-south-1_XXXXXX"
+COGNITO_CLIENT_ID      = "YOUR_CLIENT_ID"
+
+# Transcribe  
+TRANSCRIBE_OUTPUT_BUCKET = "dhansetu-voice-recordings"
+```
+
+---
+
+*System Design v1.0 — DhanSetu | Team RuntimeTerror*

@@ -1,0 +1,4 @@
+# No extra dependencies needed!
+# boto3 (AWS SDK) is pre-installed in all Lambda Python runtimes.
+# If you add other libraries later, list them here, one per line. E.g.:
+# requests==2.31.0

@@ -1,32 +1,41 @@
 // ─────────────────────────────────────────────────────────────────────────────
-// Notification Service — Android Payment Listener
+// Notification Service — Updated (Step 4)
 //
-// WHAT THIS DOES:
-//   1. Requests Android notification access permission
-//   2. Listens for notifications from payment apps (PhonePe, GPay, Paytm)
-//      and bank SMS alerts using react-native-notification-listener
-//   3. Parses amount + recipient via regex
-//   4. Pushes parsed payment to useNotificationStore → shows category modal
+// HOW IT WORKS NOW:
 //
-// IMPORTANT:
-//   react-native-notification-listener requires a CUSTOM DEV BUILD (not Expo Go)
-//   because it uses a native Android NotificationListenerService.
-//   Build with: eas build --profile development --platform android
+//   1. On Android + custom dev build:
+//      - Calls DhansetuNotifications.hasPermission()
+//      - If not granted, opens notification access settings
+//      - Subscribes to "TransactionDetected" events from the native Kotlin service
+//      - On each event: shows optimistic UI modal immediately, then calls
+//        the real backend API (POST /analyze-transaction) in the background
+//      - When API responds with an AI category, updates the store
 //
-// FOR EXPO GO DEMO: use triggerMockNotification() instead, which bypasses the
-//   native listener and directly fires the modal with a fake payment.
+//   2. On Expo Go (no native module):
+//      - Falls back to the mock notificationService behaviour
+//      - triggerMockNotification() still works for demo
 //
 // BACKEND WIRE:
-//   When backend is ready, replace mockParseNotification() with:
-//     import { api } from './api';
-//     const result = await api.parseNotification(notificationText, sourceApp);
+//   Replace API_BASE_URL below with your real API Gateway URL once deployed.
+//   Format: https://<api-id>.execute-api.ap-south-1.amazonaws.com
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { Platform } from 'react-native';
 import { useNotificationStore, type ParsedPayment } from '../store/notificationStore';
 import { mockParseNotification } from './mockApi';
 
-// ── Known payment app package names + display names ──────────────────────────
+// ── BACKEND WIRE: Replace this with your real API Gateway URL ────────────────
+// After deploying the Lambda (Step 5-8), paste the URL here.
+// Example: 'https://abc123def.execute-api.ap-south-1.amazonaws.com'
+const API_BASE_URL = 'YOUR_API_GATEWAY_URL_HERE';
+
+// The user ID — in production, pull this from your auth store / JWT
+const getUserId = (): string => {
+    // BACKEND WIRE: return useAuthStore.getState().user?.id ?? 'anonymous';
+    return 'user_demo_001';
+};
+
+// ── Known payment app package → display name ──────────────────────────────────
 const PAYMENT_APPS: Record<string, string> = {
     'com.phonepe.app': 'PhonePe',
     'com.google.android.apps.nbu.paisa.user': 'Google Pay',
@@ -34,120 +43,156 @@ const PAYMENT_APPS: Record<string, string> = {
     'in.amazon.mShop.android.shopping': 'Amazon Pay',
 };
 
-// Regex to detect bank debit SMS
-const BANK_SMS_PATTERNS = [
-    /debited|deducted|paid|sent|transferred/i,
-    /[₹Rs.]\s?\d[\d,]*/i,
-];
-
-// ── Amount extraction ─────────────────────────────────────────────────────────
+// ── Amount + recipient extraction (used by triggerMockNotification) ───────────
 function extractAmount(text: string): number {
     const match = text.match(/[₹Rs.]\s?(\d[\d,]*(?:\.\d{1,2})?)/i);
     if (!match) return 0;
     return parseFloat(match[1].replace(/,/g, ''));
 }
 
-// ── Recipient extraction ──────────────────────────────────────────────────────
 function extractRecipient(text: string): string {
-    // Try "to XYZ" pattern
     const toMatch = text.match(/(?:\bto\b|\bpaid to\b|\bsent to\b)\s+([A-Za-z0-9@._\-\s]{2,30})/i);
     if (toMatch) return toMatch[1].trim();
-
-    // Fallback: try UPI ID
     const upiMatch = text.match(/([a-zA-Z0-9._-]+@[a-zA-Z]+)/);
     if (upiMatch) return upiMatch[1];
-
     return 'Unknown';
 }
 
-// ── Is this a payment notification? ──────────────────────────────────────────
-function isPaymentNotification(packageName: string, title: string, text: string): boolean {
-    if (PAYMENT_APPS[packageName]) return true;
+// ── Send transaction to real backend API ──────────────────────────────────────
+async function analyzeTransactionWithApi(
+    amount: number,
+    merchant: string,
+    sourceApp: string,
+    timestamp: number
+): Promise<{ category: string } | null> {
 
-    // Bank SMS that contains debit keywords + amount
-    const hasBankKeyword = BANK_SMS_PATTERNS[0].test(title + ' ' + text);
-    const hasAmount = BANK_SMS_PATTERNS[1].test(text);
-    return hasBankKeyword && hasAmount;
+    // If no API URL is configured, skip API call silently (mock-only mode)
+    if (API_BASE_URL === 'YOUR_API_GATEWAY_URL_HERE') {
+        console.log('[NotificationService] API_BASE_URL not set — running in mock mode');
+        return null;
+    }
+
+    try {
+        const response = await fetch(`${API_BASE_URL}/analyze-transaction`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                userId: getUserId(),
+                amount,
+                merchant,
+                sourceApp,
+                timestamp,
+            }),
+        });
+
+        if (!response.ok) {
+            console.warn('[NotificationService] API returned', response.status);
+            return null;
+        }
+
+        const data = await response.json();
+        // Response shape: { amount, merchant, category, sourceApp, transactionId }
+        return { category: data.category ?? 'Other' };
+
+    } catch (err) {
+        console.warn('[NotificationService] API call failed:', err);
+        return null;
+    }
 }
 
-// ── Core handler — called when any notification arrives ──────────────────────
-async function handleNotification(
-    packageName: string,
-    title: string,
-    text: string,
+// ── Handle a detected payment (from native module OR mock) ────────────────────
+async function handleDetectedTransaction(
+    amount: number,
+    merchant: string,
+    sourceApp: string,
+    timestamp: number,
+    rawText: string,
 ) {
-    if (!isPaymentNotification(packageName, title, text)) return;
-
-    const sourceApp = PAYMENT_APPS[packageName] ?? 'Bank SMS';
-    const fullText = `${title} ${text}`;
-
-    // BACKEND WIRE: replace mockParseNotification with api.parseNotification(fullText, sourceApp)
-    const result = await mockParseNotification(fullText, sourceApp);
-    if (!result.success || !result.parsed) return;
-
     const payment: ParsedPayment = {
-        amount: result.parsed.amount,
-        recipient: result.parsed.recipient,
-        upiId: result.parsed.upi_id,
+        amount,
+        recipient: merchant,
         sourceApp,
-        rawText: fullText,
-        timestamp: new Date().toISOString(),
+        rawText,
+        timestamp: new Date(timestamp).toISOString(),
     };
 
-    // Push to store → triggers TransactionCategoryModal
+    // 1. Show modal immediately (optimistic — don't wait for API)
     useNotificationStore.getState().setPendingPayment(payment);
+
+    // 2. In background: call real backend for AI category
+    const result = await analyzeTransactionWithApi(amount, merchant, sourceApp, timestamp);
+    if (result?.category) {
+        // Update the store with AI-suggested category
+        // The modal will show this as the pre-selected category
+        useNotificationStore.getState().setSuggestedCategory(result.category);
+    }
 }
 
-// ── Start the native listener (requires custom dev build) ────────────────────
+// ── Subscription cleanup ──────────────────────────────────────────────────────
+let activeSubscription: { remove: () => void } | null = null;
 let listenerStarted = false;
 
+// ── Start the native listener (requires custom dev build) ────────────────────
 export async function startNotificationListener(): Promise<void> {
     if (Platform.OS !== 'android') return;
     if (listenerStarted) return;
 
     try {
-        // Dynamically import so the module doesn't crash on Expo Go or iOS
-        const RNNotificationListener = await import('react-native-notification-listener')
-            .then((m) => m.default)
-            .catch(() => null);
-
-        if (!RNNotificationListener) {
-            console.log('[NotificationService] react-native-notification-listener not available (Expo Go). Use triggerMockNotification() for demo.');
+        // Dynamic import so this doesn't crash in Expo Go
+        const mod = await import('../../modules/dhansetu-notifications').catch(() => null);
+        if (!mod) {
+            console.log('[NotificationService] Native module not available (Expo Go). Use triggerMockNotification().');
             return;
         }
 
-        const hasPermission = await RNNotificationListener.getPermissionStatus();
-        if (hasPermission !== 'authorized') {
-            await RNNotificationListener.requestPermission();
+        const DhansetuNotifications = mod.default;
+
+        // Check / request notification access permission
+        const hasPermission = DhansetuNotifications.hasPermission();
+        if (!hasPermission) {
+            console.log('[NotificationService] No notification access — opening settings');
+            DhansetuNotifications.requestPermission();
+            // The user will grant access manually and re-open the app
+            return;
         }
 
-        RNNotificationListener.startListening((notification: {
-            packageName: string;
-            title: string;
-            text: string;
-        }) => {
-            handleNotification(notification.packageName, notification.title, notification.text);
+        // Subscribe to native events
+        activeSubscription = DhansetuNotifications.addTransactionListener((tx) => {
+            handleDetectedTransaction(
+                tx.amount,
+                tx.merchant,
+                tx.sourceApp,
+                tx.timestamp,
+                tx.rawText,
+            );
         });
 
         listenerStarted = true;
-        console.log('[NotificationService] Listener started.');
+        console.log('[NotificationService] Native listener started ✓');
+
     } catch (e) {
-        console.warn('[NotificationService] Failed to start:', e);
+        console.warn('[NotificationService] Failed to start native listener:', e);
     }
 }
 
-// ── DEMO / EXPO GO: manually fire a mock payment notification ────────────────
-// Call this from a button in the UI to demonstrate the full pipeline
+// Stop and clean up the listener (call on logout or app background)
+export function stopNotificationListener(): void {
+    activeSubscription?.remove();
+    activeSubscription = null;
+    listenerStarted = false;
+}
+
+// ── DEMO: manually fire a mock payment (Expo Go & automated testing) ──────────
 export function triggerMockNotification(overrides?: Partial<ParsedPayment>): void {
     const mockNotifications = [
         { text: 'PhonePe: ₹450 paid to Swiggy. UPI Ref: 12345678', app: 'PhonePe' },
         { text: 'GPay: You paid ₹1,200 to Amazon. Ref: 987654', app: 'Google Pay' },
         { text: 'HDFC Bank: INR 3,500.00 debited from A/c to IRCTC Rail. Avl Bal: 12,450.50', app: 'Bank SMS' },
         { text: 'Paytm: ₹99 sent to netflix@axisbank for Netflix India.', app: 'Paytm' },
+        { text: 'You paid ₹250 to BookMyShow via GPay.', app: 'Google Pay' },
     ];
 
     const pick = mockNotifications[Math.floor(Math.random() * mockNotifications.length)];
-
     const amount = extractAmount(pick.text);
     const recipient = extractRecipient(pick.text);
 
@@ -160,5 +205,13 @@ export function triggerMockNotification(overrides?: Partial<ParsedPayment>): voi
         ...overrides,
     };
 
+    // Show modal
     useNotificationStore.getState().setPendingPayment(payment);
+
+    // Also fire the API call (if configured) even in mock mode, for testing
+    analyzeTransactionWithApi(amount, recipient, pick.app, Date.now()).then((res) => {
+        if (res?.category) {
+            useNotificationStore.getState().setSuggestedCategory(res.category);
+        }
+    });
 }

@@ -1,0 +1,12 @@
+{
+  "name": "dhansetu-notifications",
+  "version": "1.0.0",
+  "description": "Native Android notification listener for DhanSetu UPI payment detection",
+  "main": "index",
+  "types": "index.d.ts",
+  "peerDependencies": {
+    "expo": "*",
+    "react": "*",
+    "react-native": "*"
+  }
+}

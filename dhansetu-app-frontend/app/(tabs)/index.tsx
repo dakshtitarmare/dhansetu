@@ -26,6 +26,7 @@ import * as Haptics from 'expo-haptics';
 import { useThemeColors, Typography, Spacing, Radii, Gradients } from '../../src/theme';
 import { useAuthStore, useAppStore, MOCK_TRANSACTIONS, MOCK_SUMMARY } from '../../src/store';
 import { formatDistanceToNow } from 'date-fns';
+import { triggerMockNotification } from '../../src/services/notificationService';
 
 const { width } = Dimensions.get('window');
 
@@ -246,6 +247,26 @@ export default function DashboardScreen() {
                     </View>
                 </Animated.View>
 
+                {/* 🔔 Demo: Simulate a payment notification (visible in Expo Go) */}
+                <Animated.View entering={FadeInDown.delay(280)} style={styles.section}>
+                    <Text style={[styles.sectionTitle, { color: colors.text }]}>Notification Demo</Text>
+                    <TouchableOpacity
+                        activeOpacity={0.8}
+                        onPress={() => {
+                            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                            triggerMockNotification();
+                        }}
+                        style={[styles.demoBtn, { backgroundColor: colors.accentGlow, borderColor: colors.accent }]}
+                    >
+                        <Text style={[styles.demoBtnIcon]}>🔔</Text>
+                        <View style={{ flex: 1 }}>
+                            <Text style={[styles.demoBtnTitle, { color: colors.accent }]}>Simulate Payment Notification</Text>
+                            <Text style={[styles.demoBtnSub, { color: colors.muted }]}>Tap to test the notification → category pipeline</Text>
+                        </View>
+                        <View style={[styles.demoArrow, { borderColor: colors.accent }]} />
+                    </TouchableOpacity>
+                </Animated.View>
+
                 {/* Minimalist Transactions List */}
                 <Animated.View entering={FadeInDown.delay(300)} style={styles.section}>
                     <View style={styles.sectionHeader}>
@@ -338,6 +359,13 @@ const styles = StyleSheet.create({
     sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: Spacing.md },
     sectionTitle: { fontFamily: Typography.fontBold, fontSize: Typography.lg, marginBottom: Spacing.md, letterSpacing: -0.3 },
     sectionLink: { fontFamily: Typography.fontBodySemiBold, fontSize: Typography.sm },
+
+    // Demo button
+    demoBtn: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md, padding: Spacing.md, borderRadius: Radii.lg, borderWidth: 1.5 },
+    demoBtnIcon: { fontSize: 24 },
+    demoBtnTitle: { fontFamily: Typography.fontBold, fontSize: Typography.base, marginBottom: 2 },
+    demoBtnSub: { fontFamily: Typography.fontBodyMedium, fontSize: Typography.xs },
+    demoArrow: { width: 10, height: 10, borderTopWidth: 2, borderRightWidth: 2, transform: [{ rotate: '45deg' }] },
 
     // Grid System
     grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 10 },

@@ -17,6 +17,8 @@ import {
 import * as SplashScreen from 'expo-splash-screen';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { Colors } from '../src/theme';
+import { startNotificationListener } from '../src/services/notificationService';
+import TransactionCategoryModal from '../src/components/ui/TransactionCategoryModal';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -40,7 +42,11 @@ export default function RootLayout() {
     });
 
     useEffect(() => {
-        if (fontsLoaded) SplashScreen.hideAsync();
+        if (fontsLoaded) {
+            SplashScreen.hideAsync();
+            // Start listening for payment notifications (Android only, gracefully no-ops on Expo Go)
+            startNotificationListener();
+        }
     }, [fontsLoaded]);
 
     if (!fontsLoaded) return null;
@@ -53,6 +59,8 @@ export default function RootLayout() {
                     <Stack.Screen name="(auth)" />
                     <Stack.Screen name="(tabs)" />
                 </Stack>
+                {/* Global modal — shows whenever a payment notification is intercepted */}
+                <TransactionCategoryModal />
             </QueryClientProvider>
         </GestureHandlerRootView>
     );

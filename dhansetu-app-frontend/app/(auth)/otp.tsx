@@ -109,7 +109,7 @@ export default function OTPScreen() {
 
                 <TouchableOpacity
                     style={styles.backBtn}
-                    onPress={() => router.back()}
+                    onPress={() => router.back() || router.replace('/')}
                     activeOpacity={0.7}
                 >
                     <View style={[styles.backIcon, { borderColor: colors.text }]} />

@@ -24,7 +24,9 @@
         "RECEIVE_SMS",
         "USE_BIOMETRIC",
         "USE_FINGERPRINT",
-        "VIBRATE"
+        "VIBRATE",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
       ]
     },
     "ios": {
@@ -49,6 +51,13 @@
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "859a257e-9094-44c4-96d0-be1ff274c9b6"
+      }
+    },
+    "owner": "dakshtitarmare"
   }
 }
